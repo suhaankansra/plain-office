@@ -160,17 +160,22 @@ export function badge(kind, small = false) {
   return h('div', { class: `badge ${kind}${small ? ' sm' : ''}` }, label);
 }
 
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 let toastTimer;
 export function toast(message) {
   document.querySelector('.toast')?.remove();
   clearTimeout(toastTimer);
-  const node = h('div', { class: 'toast', role: 'status' }, message);
+  const node = h('div', { class: 'toast', role: 'status', 'aria-live': 'polite' }, message);
   document.body.append(node);
-  toastTimer = setTimeout(() => node.remove(), 2400);
+  toastTimer = setTimeout(() => {
+    if (reducedMotion() || !node.animate) return node.remove();
+    node.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: 'ease-in' }).finished.then(() => node.remove(), () => node.remove());
+  }, 2600);
 }
 
 export async function busy(message, task) {
-  const node = h('div', { class: 'busy' }, h('div', {}, h('span', { class: 'spinner' }), message));
+  const node = h('div', { class: 'busy', role: 'status', 'aria-live': 'polite' }, h('div', {}, h('span', { class: 'spinner', 'aria-hidden': 'true' }), message));
   document.body.append(node);
   try {
     return await task();
@@ -182,14 +187,49 @@ export async function busy(message, task) {
 // Like busy(), but the caller updates the message (e.g. "Reading page 2 of 5").
 export function progressBox(message) {
   const label = h('span', {}, message);
-  const node = h('div', { class: 'busy' }, h('div', {}, h('span', { class: 'spinner' }), label));
+  const node = h('div', { class: 'busy', role: 'status', 'aria-live': 'polite' }, h('div', {}, h('span', { class: 'spinner', 'aria-hidden': 'true' }), label));
   document.body.append(node);
   return { update: (text) => { label.textContent = text; }, close: () => node.remove() };
 }
 
-function overlay(content, center = false) {
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+// A modal layer: announces itself as a dialog, keeps Tab inside it, and puts
+// focus back where it was when it closes. scrim.remove() plays a short exit
+// (the class changes at once, so code looking for an open ".scrim" stops
+// seeing it straight away).
+function overlay(content, center = false, label = '') {
   const scrim = h('div', { class: `scrim${center ? ' center' : ''}` }, content);
+  const before = document.activeElement;
+  content.setAttribute('role', center ? (content.querySelector('input, textarea') ? 'dialog' : 'alertdialog') : 'dialog');
+  content.setAttribute('aria-modal', 'true');
+  const heading = content.querySelector('h3');
+  if (heading) { heading.id ||= `dlg-${Math.random().toString(36).slice(2, 8)}`; content.setAttribute('aria-labelledby', heading.id); }
+  else if (label) content.setAttribute('aria-label', label);
+  content.tabIndex = -1;
+  scrim.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const items = [...content.querySelectorAll(FOCUSABLE)].filter((n) => n.offsetParent !== null);
+    if (!items.length) { e.preventDefault(); return; }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === content)) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+  const removeNow = Element.prototype.remove.bind(scrim);
+  scrim.remove = () => {
+    if (!scrim.isConnected || scrim.classList.contains('scrim-leaving')) return;
+    scrim.className = `scrim-leaving${center ? ' center' : ''}`;
+    if (before?.isConnected && typeof before.focus === 'function' && content.contains(document.activeElement)) before.focus({ preventScroll: true });
+    if (reducedMotion()) return removeNow();
+    let done = false;
+    const finish = () => { if (!done) { done = true; removeNow(); } };
+    scrim.addEventListener('animationend', (e) => { if (e.target === scrim) finish(); });
+    setTimeout(finish, 300);
+  };
   document.body.append(scrim);
+  // Keyboard users land inside; touch users don't get a keyboard popping up.
+  requestAnimationFrame(() => { if (!content.contains(document.activeElement)) content.focus({ preventScroll: true }); });
   return scrim;
 }
 
@@ -218,7 +258,7 @@ export function actionSheet(title, items) {
   }
   return new Promise((resolve) => {
     const close = (value) => { scrim.remove(); resolve(value); };
-    const sheet = h('div', { class: 'action-sheet' }, h('div', { class: 'grab' }), title ? h('h3', {}, title) : null);
+    const sheet = h('div', { class: 'action-sheet' }, h('div', { class: 'grab', 'aria-hidden': 'true' }), title ? h('h3', { class: 'sheet-title' }, title) : null);
     for (const item of items) {
       if (!item) continue;
       if (item.node) { sheet.append(item.node); continue; }
@@ -228,7 +268,7 @@ export function actionSheet(title, items) {
         onClick: () => { close(item.value ?? true); item.onClick?.(); },
       }, item.badge ? badge(item.badge, true) : item.icon ? icon(item.icon) : null, item.label, item.hint ? h('span', { class: 'hint' }, item.hint) : null));
     }
-    const scrim = overlay(sheet);
+    const scrim = overlay(sheet, false, typeof title === 'string' ? title : 'Choices');
     scrim.addEventListener('click', (e) => { if (e.target === scrim) close(null); });
     sheet.closeSheet = close;
   });
@@ -263,6 +303,7 @@ export function askText(title, { value = '', placeholder = '', ok = 'OK', multil
         h('button', { type: 'button', class: 'btn', onClick: () => close(null) }, 'Cancel'),
         h('button', { type: 'submit', class: 'btn primary' }, ok)));
     const scrim = overlay(dialog, true);
+    scrim.dismiss = () => close(null);
     setTimeout(() => { input.focus(); if (!multiline) input.select(); }, 50);
   });
 }
@@ -275,6 +316,7 @@ export function confirmBox(title, message, { ok = 'OK', danger = false } = {}) {
       h('div', { class: 'row' },
         h('button', { class: 'btn', onClick: () => close(false) }, 'Cancel'),
         h('button', { class: `btn ${danger ? 'danger' : 'primary'}`, onClick: () => close(true) }, ok))), true);
+    scrim.dismiss = () => close(false);
   });
 }
 
@@ -285,6 +327,7 @@ export function customDialog(title, build) {
     const dialog = h('div', { class: 'dialog' }, h('h3', {}, title));
     build(dialog, close);
     const scrim = overlay(dialog, true);
+    scrim.dismiss = () => close(undefined); // Escape / back button
   });
 }
 
