@@ -1,0 +1,66 @@
+# Builds the iPhone/iPad app (unsigned .ipa, for AltStore or Sideloadly) on
+# GitHub's Macs. Runs on version tags (and attaches the .ipa to that release),
+# on pushes that change the iOS project, and by hand.
+name: iPhone
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Attach the .ipa to this existing release tag (optional, e.g. v1.8.0)
+        required: false
+  push:
+    tags: ['v*']
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Copy the web app into the iOS project
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+        run: npx cap sync ios
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -version
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build -quiet
+      - name: Package the .ipa
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          APP=build/Build/Products/Release-iphoneos/App.app
+          /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist"
+          test -f "$APP/public/index.html"
+          mkdir -p ipa/Payload && cp -R "$APP" ipa/Payload/
+          (cd ipa && zip -qry "../PlainOffice-$VERSION-ios-unsigned.ipa" Payload)
+          shasum -a 256 PlainOffice-*-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: PlainOffice-*-ios-unsigned.ipa
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          # Keep an .ipa that was already attached by hand (its checksum is in the notes).
+          if gh release view "$TAG" --json assets -q '.assets[].name' --repo "$GITHUB_REPOSITORY" | grep -q 'ios-unsigned.ipa'; then
+            echo "The release already has an .ipa; this build only checked that the app compiles."
+          else
+            gh release upload "$TAG" PlainOffice-*-ios-unsigned.ipa --repo "$GITHUB_REPOSITORY"
+          fi

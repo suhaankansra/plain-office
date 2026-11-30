@@ -1215,6 +1215,14 @@ html.glass .format-panel {
   box-shadow: var(--glass-shadow), var(--glass-highlight);
 }
 html.glass .action-sheet, html.glass .dialog, html.glass .format-panel { background: var(--glass-strong); }
+/* WebKit (iPhone, Mac) can draw a blurred card black while an ancestor's opacity
+   animates, so with glass the backdrop fades its colour and cards only scale. */
+html.glass .scrim { animation-name: scrim-in; }
+html.glass .scrim-leaving { animation-name: scrim-in; }
+html.glass .dialog { animation-name: pop-glass; }
+html.glass .scrim-leaving .dialog { animation-name: pop-glass; }
+@keyframes scrim-in { from { background-color: transparent; } }
+@keyframes pop-glass { from { transform: scale(0.94); } }
 
 /* Floating top bar */
 html.glass #app { position: relative; } /* .scan-view is already fixed */
