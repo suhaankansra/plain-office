@@ -97,7 +97,7 @@ export function decodeText(bytes) {
   }
 }
 
-function htmlToMarkdown(root) {
+export function htmlToMarkdown(root) {
   const inline = (node) => [...node.childNodes].map((n) => {
     if (n.nodeType === 3) return n.nodeValue.replace(/\s+/g, ' ');
     if (n.nodeType !== 1) return '';

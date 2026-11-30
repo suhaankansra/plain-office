@@ -69,7 +69,26 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     private func forward(_ contexts: Set<UIOpenURLContext>) {
         for context in contexts {
-            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: context.url, options: [:])
+            let url = context.options.openInPlace ? Self.copyIn(context.url) ?? context.url : context.url
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
         }
+    }
+
+    // Files opened from the Files app arrive "in place" (the app may read the
+    // original). The page reads files by path, so take a copy it can read.
+    private static func copyIn(_ url: URL) -> URL? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("opened-\(UUID().uuidString)", isDirectory: true)
+        let copy = folder.appendingPathComponent(url.lastPathComponent)
+        var copied = false
+        NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: nil) { readable in
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: readable, to: copy)
+                copied = true
+            } catch {}
+        }
+        return copied ? copy : nil
     }
 }

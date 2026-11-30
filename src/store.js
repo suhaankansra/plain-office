@@ -36,8 +36,9 @@ export async function listDocs() {
 
 export const getDoc = (id) => run('readonly', (s) => s.get(id));
 
-export async function saveDoc(doc) {
-  doc.updated = Date.now();
+// touch: false keeps the "last changed" time (for bookkeeping that isn't an edit).
+export async function saveDoc(doc, { touch = true } = {}) {
+  if (touch || !doc.updated) doc.updated = Date.now();
   doc.created ??= doc.updated;
   await run('readwrite', (s) => s.put(doc));
   return doc;

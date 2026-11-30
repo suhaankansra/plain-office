@@ -966,3 +966,9 @@ html.contrast .new-tile, html.contrast .tools .tool, html.contrast .open-btn, ht
 html.contrast .menu-list, html.contrast .me-card, html.contrast .easy-card, html.contrast .chip, html.contrast .field { box-shadow: 0 0 0 2px var(--line); }
 html.contrast .file-row .name, html.contrast .menu-row .label { font-weight: 600; }
 html.contrast :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* Folders in the Files app (On My iPhone, iCloud Drive): the bar spans the screen and stays put. */
+.folder-view { padding-top: 0; }
+.folder-view > .topbar { position: sticky; top: 0; z-index: 5; margin: 0 -16px 12px; }
+html.glass .folder-view > .topbar { margin: 0 -8px 12px; top: calc(var(--safe-top) + 6px); }
+html.native-chrome .folder-view { padding-top: var(--bar-space); }

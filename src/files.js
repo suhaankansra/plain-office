@@ -17,7 +17,7 @@ const SHEET_EXTS = ['xlsx', 'xlsm', 'xlsb', 'xltx', 'xltm', 'xls', 'xlt', 'xlw',
 const SLIDE_EXTS = ['pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot', 'key', 'odp', 'otp'];
 const PDF_EXTS = ['pdf', 'png', 'jpg', 'jpeg', 'jfif', 'jpe', 'webp', 'gif', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'avif', 'jxl', 'ico', 'svg', 'cbz'];
 
-const KIND_BY_EXT = Object.fromEntries([
+export const KIND_BY_EXT = Object.fromEntries([
   ...TEXT_EXTS.map((e) => [e, 'doc']), ...DOC_EXTS.map((e) => [e, 'doc']),
   ...SHEET_EXTS.map((e) => [e, 'sheet']), ...SLIDE_EXTS.map((e) => [e, 'slides']), ...PDF_EXTS.map((e) => [e, 'pdf']),
 ]);
@@ -188,6 +188,26 @@ const safeName = (name) => name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'docume
 // sheet (Save to Files, Google Drive, email, ...). In a browser it downloads.
 export async function exportFile(blob, filename) {
   filename = safeName(filename);
+  // iPhone/iPad: straight into Plain Office's folder in iCloud Drive or On My iPhone, or the share sheet.
+  const folders = await import('./folders.js');
+  if (folders.foldersSupported) {
+    const status = await folders.status().catch(() => null);
+    if (status) {
+      const where = await actionSheet(`Save “${filename}”`, [
+        { icon: 'folder', label: folders.LOCATION_LABEL.icloud, hint: status.icloud === 'linked' ? status.icloudName : status.icloud === 'none' ? 'Choose a folder' : 'Plain Office', value: 'icloud' },
+        { icon: 'folder', label: folders.LOCATION_LABEL.local, hint: 'Plain Office', value: 'local' },
+        { icon: 'share', label: 'Share or save elsewhere…', value: 'share' },
+      ]);
+      if (!where) return;
+      if (where !== 'share') {
+        if (where === 'icloud' && status.icloud === 'none' && !(await folders.linkICloudFolder()).linked) return;
+        const path = await folders.freePath(where, '', filename);
+        await folders.writeFile(where, path, blob);
+        toast(`Saved to ${folders.LOCATION_LABEL[where]} › ${path}`);
+        return;
+      }
+    }
+  }
   if (Capacitor.isNativePlatform()) {
     const { Filesystem, Directory } = await import('@capacitor/filesystem');
     const { Share } = await import('@capacitor/share');

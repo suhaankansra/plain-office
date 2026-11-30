@@ -2,7 +2,8 @@ import './styles.css';
 import { Capacitor } from '@capacitor/core';
 import { h, icon, iconBtn, badge, toast, busy, progressBox, actionSheet, askText, confirmBox, customDialog, formatDate, formatSize, escapeHtml } from './ui.js';
 import { listDocs, getDoc, saveDoc, deleteDoc, newId } from './store.js';
-import { pickFiles, readBytes, importBytes, importAsText, createDoc, loaders, listenForOpenedFiles, baseName } from './files.js';
+import { pickFiles, readBytes, importBytes, importAsText, createDoc, loaders, listenForOpenedFiles, baseName, extOf, KIND_BY_EXT } from './files.js';
+import * as folders from './folders.js';
 import { version } from '../package.json';
 import * as defaultApp from './default-app.js';
 import { canMakePages, host, isDesktopApp } from './platform.js';
@@ -31,12 +32,31 @@ async function openDoc(id, action) {
   try {
     const mod = await loaders[doc.kind]();
     root.replaceChildren();
-    closeEditor = await mod.open(doc, root, (nextId) => { closeEditor = null; if (nextId) openDoc(nextId); else showHome(); }, { action });
+    closeEditor = await mod.open(doc, root, (nextId) => {
+      closeEditor = null;
+      if (nextId) openDoc(nextId);
+      else if (currentFolder) folderView(currentFolder.location, currentFolder.path);
+      else showHome();
+      saveBackToFolder(id);
+    }, { action });
     enter();
   } catch (err) {
     console.error(err);
     toast(`Could not open “${doc.name}”`);
     showHome();
+  }
+}
+
+// A document from On My iPhone / iCloud Drive goes back to its file when the editor closes.
+async function saveBackToFolder(id) {
+  try {
+    const where = await folders.syncBack(id);
+    if (!where) return;
+    toast(`Saved to ${where}`);
+    if (currentFolder && document.querySelector('.folder-view')) folderView(currentFolder.location, currentFolder.path);
+  } catch (err) {
+    console.error(err);
+    toast(`Couldn't save to ${folders.LOCATION_LABEL[(await getDoc(id))?.link?.location] || 'the folder'}. Your work is safe in Plain Office.`);
   }
 }
 
@@ -211,7 +231,7 @@ async function rowMenu(meta) {
     }
   } else if (choice === 'copy') {
     const doc = await getDoc(meta.id);
-    await saveDoc({ ...doc, id: newId(), name: `${doc.name} (copy)`, created: undefined });
+    await saveDoc({ ...doc, id: newId(), name: `${doc.name} (copy)`, created: undefined, link: undefined });
   } else if (choice === 'delete') {
     if (await confirmBox(`Delete “${meta.name}”?`, 'This removes it from this phone. It cannot be undone.', { ok: 'Delete', danger: true })) {
       await deleteDoc(meta.id);
@@ -313,10 +333,175 @@ function filesTab(focusSearch) {
   if (focusSearch) setTimeout(() => input.focus(), 50);
   return [
     header('Files', iconBtn('folder', 'Open a file from your phone', openFromPicker)),
+    ...(folders.foldersSupported ? locationsList() : []),
     h('label', { class: 'search' }, icon('search'), input),
     chips,
     list,
   ];
+}
+
+// ---------- Folders in the Files app: On My iPhone and iCloud Drive (iOS) ----------
+
+let currentFolder = null; // { location, path } while a folder is on screen
+
+function locationsList() {
+  const icloudHint = h('span', { class: 'hint' });
+  folders.status().then((s) => { icloudHint.textContent = s.icloud === 'none' ? 'Set up' : s.icloud === 'linked' ? s.icloudName : ''; }).catch(() => {});
+  const row = (iconName, location, hint) => h('button', { class: 'menu-row', onClick: () => openLocation(location) },
+    icon(iconName), h('span', { class: 'label' }, folders.LOCATION_LABEL[location]), hint, icon('right'));
+  return [
+    section('Locations'),
+    h('div', { class: 'menu-list locations' },
+      row('folder', 'icloud', icloudHint),
+      row('folder', 'local', null)),
+  ];
+}
+
+async function openLocation(location) {
+  if (location === 'icloud' && (await folders.status()).icloud === 'none') {
+    const ok = await confirmBox('Choose a folder in iCloud Drive',
+      'Pick a folder for Plain Office in iCloud Drive (or make one called “Plain Office”). Your files there show up on your other Apple devices too.',
+      { ok: 'Choose Folder' });
+    if (!ok) return;
+    const { linked } = await folders.linkICloudFolder();
+    if (!linked) return;
+  }
+  folderView(location, '');
+}
+
+function folderUp() {
+  const { location, path } = currentFolder;
+  if (!path) { tab = 'files'; showHome(); return; }
+  folderView(location, path.split('/').slice(0, -1).join('/'));
+}
+
+const FILE_KIND = (name) => {
+  const ext = extOf(name);
+  if (ext === 'pages' || ext === 'key') return ext;
+  return KIND_BY_EXT[ext] || null;
+};
+
+async function folderView(location, path) {
+  currentFolder = { location, path };
+  const title = path ? path.split('/').pop() : folders.LOCATION_LABEL[location];
+  const list = h('div', { class: 'folder-list' }, h('div', { class: 'empty' }, 'Loading…'));
+  const buttons = [
+    iconBtn('folder', 'New folder', newFolderHere),
+    iconBtn('plus', 'New file in this folder', newFileHere),
+  ];
+  const status = location === 'icloud' ? await folders.status().catch(() => ({})) : {};
+  if (location === 'icloud' && !path && status.icloud === 'linked') buttons.push(iconBtn('more', 'iCloud Drive folder options', icloudOptions));
+  const bar = h('header', { class: 'topbar' },
+    iconBtn('back', 'Back', folderUp),
+    h('button', { class: 'title', 'aria-label': title, onClick: () => {} }, h('span', {}, title),
+      h('small', {}, location === 'icloud' && status.icloud === 'linked' && !path ? `iCloud Drive › ${status.icloudName}` : path ? folders.LOCATION_LABEL[location] : 'Plain Office')),
+    ...buttons);
+  root.replaceChildren(h('main', { class: 'home folder-view' }, bar, list));
+  enter();
+
+  let items;
+  try {
+    items = await folders.list(location, path);
+  } catch (err) {
+    console.error(err);
+    list.replaceChildren(h('div', { class: 'empty' }, icon('folder'), h('strong', {}, "Can't open this folder"), h('span', {}, err.message || '')));
+    return;
+  }
+  if (!currentFolder || currentFolder.location !== location || currentFolder.path !== path) return;
+  if (!items.length) {
+    list.replaceChildren(h('div', { class: 'empty' }, icon('folder'), h('strong', {}, 'This folder is empty'),
+      h('span', {}, 'Tap + to make a document here. Files you put in this folder with the Files app show up here too.')));
+    return;
+  }
+  const row = (item) => {
+    const kind = item.folder ? null : FILE_KIND(item.name);
+    const art = item.folder ? h('div', { class: 'badge plain sm' }, icon('folder')) : kind ? badge(kind, true) : h('div', { class: 'badge plain sm' }, icon('file'));
+    const sub = item.folder ? 'Folder' : [item.downloaded ? null : 'In iCloud', formatDate(item.modified), formatSize(item.size)].filter(Boolean).join(' · ');
+    return h('div', { class: 'file-item' },
+      h('button', { class: 'file-row', onClick: () => (item.folder ? folderView(location, item.path) : openFromFolder(location, item)) },
+        art, h('div', { class: 'meta' }, h('div', { class: 'name' }, item.name), h('div', { class: 'sub' }, sub))),
+      iconBtn('more', `More options for ${item.name}`, () => folderItemMenu(location, item)));
+  };
+  list.replaceChildren(h('div', { class: 'file-list' }, items.map(row)));
+
+  async function newFolderHere() {
+    const name = (await askText('New folder', { placeholder: 'Folder name', ok: 'Create' }))?.trim().replace(/[\\/:]+/g, '-');
+    if (!name) return;
+    try {
+      await folders.makeFolder(location, [path, name].filter(Boolean).join('/'));
+      folderView(location, path);
+    } catch (err) {
+      toast(err.message || "Couldn't make that folder");
+    }
+  }
+
+  async function newFileHere() {
+    const kind = await actionSheet('New in this folder', [
+      { badge: 'doc', label: 'Document', hint: '.docx', value: 'doc' },
+      { badge: 'sheet', label: 'Spreadsheet', hint: '.xlsx', value: 'sheet' },
+      { badge: 'slides', label: 'Presentation', hint: '.pptx', value: 'slides' },
+    ]);
+    if (!kind) return;
+    const name = (await askText('Name', { value: `Untitled ${KIND_LABEL[kind].toLowerCase()}`, ok: 'Create' }))?.trim().replace(/[\\/:]+/g, '-');
+    if (!name) return;
+    const doc = await createDoc(kind, name);
+    doc.link = { location, path: await folders.freePath(location, path, `${name}.${folders.DEFAULT_EXT[kind]}`), synced: 0 };
+    await saveDoc(doc);
+    openDoc(doc.id);
+  }
+
+  async function icloudOptions() {
+    const choice = await actionSheet('iCloud Drive folder', [
+      { icon: 'folder', label: 'Choose a different folder', value: 'change' },
+      { icon: 'x', label: 'Stop using this folder', hint: 'Files stay in iCloud Drive', value: 'unlink' },
+    ]);
+    if (choice === 'change') {
+      const { linked } = await folders.linkICloudFolder();
+      if (linked) folderView('icloud', '');
+    } else if (choice === 'unlink') {
+      await folders.unlinkICloudFolder();
+      tab = 'files';
+      showHome();
+    }
+  }
+}
+
+async function folderItemMenu(location, item) {
+  const choice = await actionSheet(item.name, [
+    item.folder ? null : { icon: 'edit', label: 'Open', value: 'open' },
+    { icon: 'trash', label: 'Delete', value: 'delete', danger: true },
+  ].filter(Boolean));
+  if (choice === 'open') return openFromFolder(location, item);
+  if (choice === 'delete') {
+    const what = item.folder ? 'the folder and everything in it' : 'the file';
+    if (!await confirmBox(`Delete “${item.name}”?`, `This deletes ${what} from ${folders.LOCATION_LABEL[location]}.`, { ok: 'Delete', danger: true })) return;
+    try {
+      await folders.removeItem(location, item.path);
+      toast('Deleted');
+    } catch (err) {
+      toast(err.message || "Couldn't delete it");
+    }
+    folderView(currentFolder.location, currentFolder.path);
+  }
+}
+
+async function openFromFolder(location, item) {
+  const docs = await listDocs();
+  const existing = docs.find((d) => d.link?.location === location && d.link?.path === item.path);
+  // Already in Plain Office and the file hasn't changed since: open that copy.
+  if (existing && item.modified <= (existing.link.synced || 0)) return openDoc(existing.id);
+  try {
+    const bytes = await busy(item.downloaded ? 'Opening…' : 'Downloading from iCloud…', () => folders.readFile(location, item.path));
+    const doc = await busy('Opening…', () => importBytes(bytes, item.name));
+    if (!doc) return;
+    if (existing) await deleteDoc(existing.id); // the file changed somewhere else: use the new version
+    doc.link = { location, path: item.path, synced: Date.now() };
+    await saveDoc(doc, { touch: false });
+    openDoc(doc.id);
+  } catch (err) {
+    console.error(err);
+    toast(err.message || `Couldn't open “${item.name}”`);
+  }
 }
 
 // A PDF tool from the Tools tab: pick a PDF, open it, and start the tool.
@@ -484,6 +669,7 @@ function switchTab(key, focusSearch = false) {
 }
 
 function showHome(focusSearch = false) {
+  currentFolder = null;
   const content = { home: homeTab, files: filesTab, tools: toolsTab, me: meTab }[tab](focusSearch);
   const tabbar = h('nav', { class: 'tabbar', 'aria-label': 'Sections' }, TABS.map((t) => (t.key === 'new'
     ? h('button', { class: 'tab-new', 'aria-label': 'Create new', onClick: newMenu }, h('span', {}, icon('plus')))
@@ -498,6 +684,7 @@ function goBack() {
   const popup = [...document.querySelectorAll('.scan-view, .scrim, .present')].pop();
   if (popup) { if (popup.dismiss) popup.dismiss(); else popup.click(); return true; }
   if (closeEditor) { closeEditor(); return true; }
+  if (currentFolder) { folderUp(); return true; }
   if (tab !== 'home') { switchTab('home'); return true; }
   return false;
 }

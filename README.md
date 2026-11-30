@@ -35,6 +35,11 @@ formatting bar, native menus and alerts, a full menu bar (⌘N, ⌘O, ⌘W, ⌘1
 Save dialogs. The **Windows app** shows Windows 11's Mica material through the app's glass look, and the
 **Linux app** (GTK 4 / libadwaita) fits both PC windows and Linux phone screens.
 
+On iPhone and iPad, Plain Office has its own folders in the **Files** app: **On My iPhone › Plain Office**
+and **iCloud Drive › Plain Office**. Browse them from the Files tab (make folders, open files, create new
+documents there), choose them when you save a copy, and any document opened from them is saved back to its
+file (.docx, .xlsx, .pptx, .pdf, .csv, .md, .txt) when you leave the editor.
+
 Also: undo/redo everywhere, light and dark mode, search and filters on the home screen,
 "Open with Plain Office" from other apps, and sharing to Files, Google Drive, email and so on
 through the phone's own share sheet.
@@ -212,6 +217,10 @@ These are good first things to work on:
 - **On Android and Linux, Pages, Numbers and Keynote files open read-only**, to look at but not edit, and the app
   doesn't make .pages files there (no PDF to Pages, no "Save as Pages"). On iPhone, Mac and Windows they open as
   normal documents.
+- **iCloud Drive folder:** Plain Office's own folder in iCloud Drive needs the app to be signed with the
+  iCloud capability (a paid Apple developer account; Release builds use `ios/App/App/App.entitlements`).
+  Sideloaded copies don't have it, so the first time you open iCloud Drive in the app it asks you to pick or
+  make a folder there, and keeps using that folder.
 - **The Mac and Windows apps aren't signed** by Apple or Microsoft (that needs paid developer accounts), so
   each shows a one-time warning on first launch.
 - **Pages and Keynote** files open with their text (Keynote: slide titles and bullet points); layout,
